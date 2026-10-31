@@ -19,6 +19,7 @@ import org.json.JSONObject;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -39,11 +40,18 @@ import java.util.logging.Logger;
  * <p>Handles request/response correlation, notifications and automatic reconnects.
  * All listener callbacks and all completions of {@link #call} futures run on a single
  * event thread, so listeners never see concurrent calls.
+ *
+ * <p>A watchdog pings the printer every {@value #PING_INTERVAL_SECONDS} s. If nothing at all arrives
+ * for {@value #DEAD_AFTER_SECONDS} s the connection is treated as dead and re-established. Without
+ * it a printer that is switched off or loses Wi-Fi leaves a half-open TCP connection behind that
+ * never reports an error, and the client would wait for messages forever.
  */
 public class MoonrakerClient implements AutoCloseable {
 
     private static final Logger LOG = Logger.getLogger(MoonrakerClient.class.getName());
     private static final long REQUEST_TIMEOUT_SECONDS = 15;
+    static final long PING_INTERVAL_SECONDS = 15;
+    static final long DEAD_AFTER_SECONDS = 45;
 
     private final String host;
     private final int port;
@@ -57,6 +65,10 @@ public class MoonrakerClient implements AutoCloseable {
     private volatile WebSocket webSocket;
     private volatile boolean closed;
     private volatile long reconnectDelayMs = 1000;
+    private volatile long lastReceived;
+    /** The JDK WebSocket allows only one outstanding send, so all sends are chained here. */
+    private final Object sendLock = new Object();
+    private CompletableFuture<?> sendChain = CompletableFuture.completedFuture(null);
 
     /**
      * @param host     printer IP or host name
@@ -94,6 +106,7 @@ public class MoonrakerClient implements AutoCloseable {
      */
     public void start() {
         executor.execute(this::connect);
+        executor.scheduleWithFixedDelay(this::watchdog, PING_INTERVAL_SECONDS, PING_INTERVAL_SECONDS, TimeUnit.SECONDS);
     }
 
     /**
@@ -145,15 +158,15 @@ public class MoonrakerClient implements AutoCloseable {
         }
         request.put("id", id);
         pending.put(id, future);
-        try {
-            synchronized (this) {
-                ws.sendText(request.toString(), true).join();
+        // never block here: this runs on the event thread, and a send to a dead connection can hang
+        send(ws, () -> ws.sendText(request.toString(), true)).whenComplete((r, e) -> {
+            if (e != null) {
+                CompletableFuture<Object> f = pending.remove(id);
+                if (f != null) {
+                    f.completeExceptionally(new MoonrakerException("sending failed: " + rootMessage(e), -1));
+                }
             }
-        } catch (RuntimeException e) {
-            pending.remove(id);
-            future.completeExceptionally(new MoonrakerException("sending failed: " + e.getMessage(), -1));
-            return future;
-        }
+        });
         return future.orTimeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS).whenComplete((r, e) -> {
             pending.remove(id);
             if (e instanceof TimeoutException) {
@@ -181,6 +194,29 @@ public class MoonrakerClient implements AutoCloseable {
     }
 
     // ---- connection handling
+
+    private CompletableFuture<WebSocket> send(WebSocket ws, java.util.function.Supplier<CompletableFuture<WebSocket>> op) {
+        synchronized (sendLock) {
+            CompletableFuture<WebSocket> next = sendChain.exceptionally(e -> null).thenCompose(v -> op.get());
+            sendChain = next;
+            return next;
+        }
+    }
+
+    /** Pings the printer and drops the connection if it has gone silent. */
+    private void watchdog() {
+        WebSocket ws = webSocket;
+        if (ws == null || closed) {
+            return;
+        }
+        long silentMs = System.currentTimeMillis() - lastReceived;
+        if (silentMs > DEAD_AFTER_SECONDS * 1000) {
+            ws.abort();
+            onClosed(ws, "no answer from the printer for " + silentMs / 1000 + " s");
+            return;
+        }
+        send(ws, () -> ws.sendPing(ByteBuffer.allocate(0)));
+    }
 
     private void connect() {
         if (closed) {
@@ -210,6 +246,10 @@ public class MoonrakerClient implements AutoCloseable {
     }
 
     private void onOpened(WebSocket ws) {
+        synchronized (sendLock) {
+            sendChain = CompletableFuture.completedFuture(null);
+        }
+        lastReceived = System.currentTimeMillis();
         webSocket = ws;
         reconnectDelayMs = 1000;
         LOG.info("Connected to Moonraker at " + host + ":" + port);
@@ -282,12 +322,20 @@ public class MoonrakerClient implements AutoCloseable {
 
         @Override
         public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
+            lastReceived = System.currentTimeMillis();
             buffer.append(data);
             if (last) {
                 String text = buffer.toString();
                 buffer.setLength(0);
                 onMessage(text);
             }
+            ws.request(1);
+            return null;
+        }
+
+        @Override
+        public CompletionStage<?> onPong(WebSocket ws, ByteBuffer message) {
+            lastReceived = System.currentTimeMillis();
             ws.request(1);
             return null;
         }

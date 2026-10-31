@@ -101,7 +101,8 @@ public class PrinterBridge implements SnapmakerListener {
         boolean available = status.online();
         if (lastAvailable == null || lastAvailable != available) {
             lastAvailable = available;
-            mqtt.publishRetained(topic + "/availability", available ? "online" : "offline");
+            // published from the worker: this callback runs on the printer's event thread, which must never wait for MQTT
+            submit(() -> mqtt.publishRetained(topic + "/availability", available ? "online" : "offline"));
             LOG.info("Printer '" + settings.name() + "' is " + (available ? "online" : "offline"));
         }
         if (!available) {

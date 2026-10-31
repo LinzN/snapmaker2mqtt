@@ -84,6 +84,8 @@ public class MqttManager implements MqttCallbackExtended {
             throw new IllegalStateException("Invalid MQTT broker settings: " + e.getMessage(), e);
         }
         client.setCallback(this);
+        // a publish must never wait forever, e.g. on a half-open broker connection
+        client.setTimeToWait(10_000);
         opts = new MqttConnectOptions();
         opts.setCleanSession(true);
         if (!config.username.isBlank()) {

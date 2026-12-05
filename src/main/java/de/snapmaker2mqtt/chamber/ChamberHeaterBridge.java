@@ -55,9 +55,10 @@ import java.util.logging.Logger;
  *
  * <p>The device does not report whether its heater is running, so the bridge works it out:
  * switched on in always-on mode means heating; switched on in auto mode means heating while the
- * printer prints and its bed target is at least the heater threshold (from {@code autoMode} in
- * config.yml or the device's own setting). Drying filament never counts. The heater is active
- * for its printer while it heats and the printer prints or is paused.
+ * printer's bed target is at least the heater threshold (from {@code autoMode} in config.yml or the
+ * device's own setting), like the device's own rule - preheating counts too. Drying filament never
+ * counts. The heater is active for its printer while it heats in auto mode (then it heats because
+ * of that printer), or in always-on mode while the printer prints or is paused.
  */
 public class ChamberHeaterBridge implements SnapmakerListener {
 
@@ -252,8 +253,8 @@ public class ChamberHeaterBridge implements SnapmakerListener {
         PrinterStatus p = printerStatus;
         boolean printing = p != null && p.online() && p.printState().isActive();
 
-        boolean heating = available && heating(device, p, printing);
-        boolean active = heating && printing;
+        boolean heating = available && heating(device, p);
+        boolean active = heating && ("auto".equals(device.mode()) || printing);
 
         if (!Objects.equals(lastAvailable, available)) {
             lastAvailable = available;
@@ -277,9 +278,9 @@ public class ChamberHeaterBridge implements SnapmakerListener {
 
     /**
      * Works out whether the heater runs: on, not drying filament, and either in always-on mode or
-     * in auto mode with the printer printing and its bed target at least the heater threshold.
+     * in auto mode with the printer's bed target at least the heater threshold.
      */
-    private boolean heating(PandaBreathState d, PrinterStatus p, boolean printing) {
+    private boolean heating(PandaBreathState d, PrinterStatus p) {
         if (!d.heatingMode()) {
             return false;
         }
@@ -288,7 +289,8 @@ public class ChamberHeaterBridge implements SnapmakerListener {
         }
         Integer threshold = heaterThreshold();
         Double bedTarget = p == null ? null : p.bedTarget();
-        return auto.enabled() && printing && threshold != null && bedTarget != null && bedTarget >= threshold;
+        return auto.enabled() && p != null && p.online() && threshold != null && bedTarget != null
+                && bedTarget >= threshold;
     }
 
     /** Heater threshold of the auto mode: from config.yml, else the device's own setting. */

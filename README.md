@@ -343,8 +343,8 @@ The Panda Breath reports whether it is switched on and in which mode, but not wh
 bridge works it out:
 
 - switched on in **always-on** mode → heating
-- switched on in **auto** mode → heating while the printer prints (or is paused) **and** its bed target is at least
-  the heater threshold, the same rule as the device's "Heater Activation Threshold". Set `autoMode` if the values
+- switched on in **auto** mode → heating while the printer's bed target is at least the heater threshold, the same
+  rule as the device's "Heater Activation Threshold" (so preheating the bed counts, too). Set `autoMode` if the values
   configured on the device are not the ones you want counted, otherwise the device's own values are used
 - drying filament or switched off → not heating
 
@@ -371,7 +371,8 @@ tracking:
 | `<base>/<heater>/event/<type>`   | no       | the same, one topic per event type                               |
 | `<base>/<heater>/event/last`     | yes      | the most recent event                                            |
 
-The Panda Breath counts as **active for its printer** while it heats (see above) and its printer prints or is paused.
+The Panda Breath counts as **active for its printer** while it heats in auto mode (it heats because of that printer's
+bed), or in always-on mode while the printer prints or is paused.
 `activated` is published when that begins, `deactivated` when it ends.
 
 ```json

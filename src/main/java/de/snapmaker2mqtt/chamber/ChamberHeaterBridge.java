@@ -51,14 +51,13 @@ import java.util.logging.Logger;
  * <p>The printer is the one set in config.yml, or, if none is set, the configured printer whose
  * host matches the {@code printer_ip} the Panda Breath reports.
  *
- * <p>Without {@code autoMode} the bridge only reads. With it, the bridge switches the heater on
- * ({@code panda_breath/<device id>/command}) while the printer prints with a bed target of at
- * least the threshold, and off again when that ends or the printer goes offline. It only acts
- * when that condition changes, so switching the device by hand in between is left alone.
+ * <p>Read only: nothing is ever sent to the Panda Breath.
  *
- * <p>The heater counts as active for its printer while it is switched on for heating (not drying
- * filament, not in the device's own auto mode, which does not heat for a U1) and the printer
- * prints or is paused.
+ * <p>The device does not report whether its heater is running, so the bridge works it out:
+ * switched on in always-on mode means heating; switched on in auto mode means heating while the
+ * printer prints and its bed target is at least the heater threshold (from {@code autoMode} in
+ * config.yml or the device's own setting). Drying filament never counts. The heater is active
+ * for its printer while it heats and the printer prints or is paused.
  */
 public class ChamberHeaterBridge implements SnapmakerListener {
 
@@ -88,8 +87,6 @@ public class ChamberHeaterBridge implements SnapmakerListener {
     private Boolean lastActive;
     /** Printer the heater was last active for, named in the deactivated event. */
     private String activePrinter;
-    /** Last decision of the auto mode, null before the first one. */
-    private Boolean autoWantsHeat;
     private JSONObject pending;
     private JSONObject lastState;
     private String lastStateWithoutTime;
@@ -137,7 +134,7 @@ public class ChamberHeaterBridge implements SnapmakerListener {
     public void start() {
         LOG.info("Starting chamber heater '" + settings.name() + "' (Panda Breath " + deviceBase + ", printer "
                 + (settings.printer() == null ? "found by its printer_ip" : "'" + settings.printer() + "'")
-                + (auto.enabled() ? ", auto mode from bed target " + auto.heaterThreshold() + " °C" : ", read only") + ")");
+                + ", read only)");
         worker.scheduleWithFixedDelay(this::flush, PUBLISH_INTERVAL_MS, PUBLISH_INTERVAL_MS, TimeUnit.MILLISECONDS);
         submit(() -> {
             if (settings.printer() != null) {
@@ -203,13 +200,7 @@ public class ChamberHeaterBridge implements SnapmakerListener {
 
     private void onDeviceAvailability(String payload) {
         boolean online = payload.trim().equalsIgnoreCase("online");
-        boolean cameBack = online && !Boolean.TRUE.equals(deviceOnline);
         deviceOnline = online;
-        if (cameBack && Boolean.TRUE.equals(autoWantsHeat)) {
-            // the device may have missed the command while it was offline
-            LOG.info("Chamber heater '" + settings.name() + "': device is back, switching it on again");
-            switchOn();
-        }
         update();
     }
 
@@ -261,9 +252,7 @@ public class ChamberHeaterBridge implements SnapmakerListener {
         PrinterStatus p = printerStatus;
         boolean printing = p != null && p.online() && p.printState().isActive();
 
-        runAutoMode(p, printing);
-
-        boolean heating = available && heating(device);
+        boolean heating = available && heating(device, p, printing);
         boolean active = heating && printing;
 
         if (!Objects.equals(lastAvailable, available)) {
@@ -287,56 +276,36 @@ public class ChamberHeaterBridge implements SnapmakerListener {
     }
 
     /**
-     * Switched on for chamber heating: on, not drying filament, and not in the device's own auto
-     * mode (that one reads the bed only from Bambu Lab printers, so it does not heat for a U1).
+     * Works out whether the heater runs: on, not drying filament, and either in always-on mode or
+     * in auto mode with the printer printing and its bed target at least the heater threshold.
      */
-    private static boolean heating(PandaBreathState d) {
-        return d.heatingMode() && !"auto".equals(d.mode());
-    }
-
-    private void runAutoMode(PrinterStatus p, boolean printing) {
-        if (!auto.enabled()) {
-            return;
+    private boolean heating(PandaBreathState d, PrinterStatus p, boolean printing) {
+        if (!d.heatingMode()) {
+            return false;
         }
+        if (!"auto".equals(d.mode())) {
+            return true;
+        }
+        Integer threshold = heaterThreshold();
         Double bedTarget = p == null ? null : p.bedTarget();
-        boolean wantsHeat = printing && bedTarget != null && bedTarget >= auto.heaterThreshold();
-        if (Objects.equals(autoWantsHeat, wantsHeat)) {
-            return;
-        }
-        Boolean before = autoWantsHeat;
-        autoWantsHeat = wantsHeat;
-        if (wantsHeat) {
-            LOG.info("Chamber heater '" + settings.name() + "': bed target " + Math.round(bedTarget) + " °C of printer '"
-                    + printerName + "' reaches " + auto.heaterThreshold() + " °C - switching on");
-            switchOn();
-        } else if (before != null) {
-            // the first decision after the start never switches off, so a heater turned on by hand is left alone
-            LOG.info("Chamber heater '" + settings.name() + "': "
-                    + (p == null || !p.online() ? "printer offline" : !printing ? "print ended" : "bed target below "
-                    + auto.heaterThreshold() + " °C") + " - switching off");
-            switchOff();
-        }
+        return auto.enabled() && printing && threshold != null && bedTarget != null && bedTarget >= threshold;
     }
 
-    private void switchOn() {
-        Integer target = auto.targetTemperature();
-        if (target == null && device != null && device.targetTemperature() != null) {
-            target = (int) Math.round(device.targetTemperature());
+    /** Heater threshold of the auto mode: from config.yml, else the device's own setting. */
+    private Integer heaterThreshold() {
+        if (auto.heaterThreshold() != null) {
+            return auto.heaterThreshold();
         }
-        // always-on mode heats to the target; the device's auto mode would wait for a Bambu printer
-        command(new JSONObject().put("work_mode", 2));
-        if (target != null) {
-            command(new JSONObject().put("target_temp", Math.min(target, ChamberHeaterSettings.MAX_TARGET)));
-        }
-        command(new JSONObject().put("work_on", "ON"));
+        return device == null || device.heaterTriggerTemperature() == null ? null
+                : (int) Math.round(device.heaterTriggerTemperature());
     }
 
-    private void switchOff() {
-        command(new JSONObject().put("work_on", "OFF"));
-    }
-
-    private void command(JSONObject payload) {
-        mqtt.publish(deviceBase + "/command", payload.toString(), false);
+    /** Chamber target while heating: from config.yml in auto mode, else the device's own setting. */
+    private Double targetTemperature() {
+        if ("auto".equals(device.mode()) && auto.targetTemperature() != null) {
+            return auto.targetTemperature().doubleValue();
+        }
+        return device.targetTemperature();
     }
 
     /** Fields for the printer's state, e.g. for cost tracking. Only published on change. */
@@ -349,7 +318,8 @@ public class ChamberHeaterBridge implements SnapmakerListener {
         if (available && device.chamberTemperature() != null) {
             f.put("chamberHeaterTemperature", device.chamberTemperature());
         }
-        f.put("chamberHeaterTarget", heating && device.targetTemperature() != null ? device.targetTemperature() : 0);
+        Double target = heating ? targetTemperature() : null;
+        f.put("chamberHeaterTarget", target != null ? target : 0);
         String json = f.toString();
         if (!json.equals(lastPrinterFields)) {
             lastPrinterFields = json;
@@ -368,9 +338,8 @@ public class ChamberHeaterBridge implements SnapmakerListener {
         j.put("activeFor", active ? printerName : "");
         j.put("heating", heating);
         j.put("autoMode", auto.enabled());
-        if (auto.enabled()) {
-            j.put("autoHeaterThreshold", auto.heaterThreshold());
-            j.put("autoWantsHeat", Boolean.TRUE.equals(autoWantsHeat));
+        if (auto.enabled() && heaterThreshold() != null) {
+            j.put("autoHeaterThreshold", heaterThreshold());
         }
         if (p != null && p.bedTarget() != null) {
             j.put("printerBedTarget", p.bedTarget());
@@ -411,7 +380,7 @@ public class ChamberHeaterBridge implements SnapmakerListener {
             put(j, "temperature", device.chamberTemperature());
             put(j, "mode", device.mode());
             if (type.equals("activated")) {
-                put(j, "targetTemperature", device.targetTemperature());
+                put(j, "targetTemperature", targetTemperature());
             }
         }
         String json = j.toString();

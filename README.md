@@ -109,9 +109,8 @@ chamberHeaters:
     enabled: true
     device: 'ACEBE6913ABC'    # Panda Breath device id from panda_breath/<device id>/state
     autoMode:
-      enabled: true
-      heaterThreshold: 85     # bed target in °C from which the chamber heater runs
-      targetTemperature: 60   # chamber target in °C
+      heaterThreshold: 85     # bed target from which the Panda Breath heats in auto mode, empty = device setting
+      targetTemperature: 60   # chamber target in auto mode, empty = device setting
 ```
 
 | Parameter                | Description                                                                 |
@@ -291,9 +290,9 @@ Anyone who can publish to these topics can control the printer, so secure your b
 ## Chamber heater (Panda Breath)
 
 A [BIQU Panda Breath](https://biqu.equipment/products/biqu-panda-breath-smart-air-filtration-and-heating-system-with-precise-temperature-regulation)
-belongs to a printer. The bridge shows whether it is currently working for that printer, adds its values to the
-printer's state and can run its auto mode for the U1. Nothing has to be flashed, neither on the printer nor on the
-Panda Breath.
+belongs to a printer. The bridge shows whether it is currently working for that printer and adds its values to the
+printer's state. It is **read only**: nothing is ever sent to the Panda Breath. Nothing has to be flashed, neither on
+the printer nor on the Panda Breath.
 
 ### Bind the Panda Breath to your broker
 
@@ -306,7 +305,7 @@ panda_breath/<device id>/availability   online / offline
 panda_breath/<device id>/state          {"chamber_temp":21,"work_on":"ON","mode":"auto mode", ...}
 ```
 
-and listens on `panda_breath/<device id>/command`. The device id is the part between `panda_breath/` and `/state`,
+The device id is the part between `panda_breath/` and `/state`,
 e.g. `ACEBE6913ABC`. An MQTT client such as MQTT Explorer shows it.
 
 ### Configuration
@@ -319,7 +318,6 @@ chamberHeaters:
     enabled: true
     device: 'ACEBE6913ABC'
     autoMode:
-      enabled: true
       heaterThreshold: 85
       targetTemperature: 60
   panda-02:
@@ -332,34 +330,23 @@ chamberHeaters:
 |------------------------------|---------|-----------------------------------------------------------------------------|
 | `device`                     | –       | device id from `panda_breath/<device id>/state`; write it in quotes, YAML would turn an id of digits only into a number |
 | `printer`                    | empty   | name of the printer under `printers`. Empty: the printer whose `host` matches the printer IP set up in the Panda Breath (`printer_ip`) |
-| `autoMode.enabled`           | `false` | let the bridge switch the heater on and off, see below. `false` = read only |
-| `autoMode.heaterThreshold`   | `85`    | bed target in °C from which the chamber heater runs                         |
-| `autoMode.targetTemperature` | `60`    | chamber target in °C (1–60); empty keeps the target set on the device       |
+| `autoMode.enabled`           | `true`  | evaluate the device's auto mode, see below; `false` = auto mode never counts as heating |
+| `autoMode.heaterThreshold`   | empty   | bed target in °C from which the Panda Breath heats in auto mode; empty = the device's "Heater Activation Threshold" |
+| `autoMode.targetTemperature` | empty   | chamber target in °C (1–60) reported while heating in auto mode; empty = the device's "Target Chamber Temperature" |
 
 The heater name must not be the name of a printer, and every device can only be used once. If nothing arrives from
 the device within 30 seconds after the start, the log says so; so does a `printer_ip` that matches no printer.
 
-### Auto mode
+### Is it heating?
 
-The Panda Breath's own auto mode reads the bed temperature only from Bambu Lab printers, so on a U1 it never starts
-heating. With `autoMode` the bridge does it instead, like the device's "Heater Activation Threshold":
+The Panda Breath reports whether it is switched on and in which mode, but not whether its heater is running. The
+bridge works it out:
 
-- the printer prints (or is paused) **and** its bed target is at least `heaterThreshold` → the bridge switches the
-  Panda Breath to "always on" with `targetTemperature` and turns it on
-- the print ends, the bed target drops below the threshold or the printer goes offline → the bridge turns it off
-
-The bridge only acts when this condition changes. If you switch the Panda Breath by hand in between, that is left
-alone. After a restart of the bridge it never switches off on its own first decision, so a heater you turned on is
-not cut. If the Panda Breath was offline when it should have been switched on, the command is sent again when it
-comes back.
-
-Commands sent to `panda_breath/<device id>/command`:
-
-```
-{"work_mode":2}      always-on mode
-{"target_temp":60}   chamber target
-{"work_on":"ON"}     on / "OFF" to switch off
-```
+- switched on in **always-on** mode → heating
+- switched on in **auto** mode → heating while the printer prints (or is paused) **and** its bed target is at least
+  the heater threshold, the same rule as the device's "Heater Activation Threshold". Set `autoMode` if the values
+  configured on the device are not the ones you want counted, otherwise the device's own values are used
+- drying filament or switched off → not heating
 
 ### In the printer's state
 
@@ -372,8 +359,7 @@ tracking:
 | `chamberHeaterTemperature` | chamber temperature in °C                                         |
 | `chamberHeaterTarget`      | chamber target in °C while heating, otherwise `0`                 |
 
-"Heating" means switched on in always-on mode, not drying filament. In the device's own auto mode it does not count,
-because that mode does not heat for a U1.
+"Heating" is worked out as described above.
 
 ### Topics
 
@@ -401,12 +387,11 @@ The Panda Breath counts as **active for its printer** while it heats (see above)
   "heating": true,
   "autoMode": true,
   "autoHeaterThreshold": 85,
-  "autoWantsHeat": true,
   "filename": "abs_box.gcode",
   "temperature": 33,
   "switchedOn": true,
-  "mode": "always_on",
-  "targetTemperature": 55,
+  "mode": "auto",
+  "targetTemperature": 60,
   "filterTemperature": 85,
   "heaterTriggerTemperature": 85,
   "dryingActive": false,
@@ -421,8 +406,8 @@ The Panda Breath counts as **active for its printer** while it heats (see above)
 | Key                        | Description                                                                   |
 |----------------------------|-------------------------------------------------------------------------------|
 | `active` / `activeFor`     | working for its printer right now / the printer's name while active          |
-| `heating`                  | switched on for chamber heating (always-on mode, not drying)                  |
-| `autoWantsHeat`            | the bridge's auto mode wants the heater on                                    |
+| `heating`                  | the heater runs, worked out as described above                                |
+| `autoMode` / `autoHeaterThreshold` | auto mode is evaluated / bed target from which it heats              |
 | `printerState` / `printerBedTarget` | state and bed target of the assigned printer                         |
 | `temperature`              | chamber temperature in °C                                                     |
 | `switchedOn`               | the device is switched on (`work_on`)                                         |

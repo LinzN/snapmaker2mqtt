@@ -102,9 +102,9 @@ public class Configuration {
             example.put("printer", "");
             example.put("device", "");
             Map<String, Object> auto = new LinkedHashMap<>();
-            auto.put("enabled", false);
-            auto.put("heaterThreshold", 85);
-            auto.put("targetTemperature", 60);
+            auto.put("enabled", true);
+            auto.put("heaterThreshold", "");
+            auto.put("targetTemperature", "");
             example.put("autoMode", auto);
             Map<String, Object> heaters = new LinkedHashMap<>();
             heaters.put("panda-breath", example);

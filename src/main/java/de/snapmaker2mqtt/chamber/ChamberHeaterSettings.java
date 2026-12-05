@@ -26,7 +26,7 @@ import java.util.Map;
  *                find it by the printer IP the Panda Breath reports ({@code printer_ip})
  * @param device  device id of the Panda Breath, as in its topic {@code panda_breath/<device id>/state}
  *                (e.g. {@code ACEBE6913ABC}), or a full topic base if it contains a '/'
- * @param autoMode heating controlled by the bridge from the printer's bed target
+ * @param autoMode how the device's auto mode is evaluated for the printer's bed target
  */
 public record ChamberHeaterSettings(String name, boolean enabled, String printer, String device, AutoMode autoMode) {
 
@@ -34,35 +34,37 @@ public record ChamberHeaterSettings(String name, boolean enabled, String printer
     public static final int MAX_TARGET = 60;
 
     /**
-     * Auto mode run by the bridge. The Panda Breath's own auto mode reads the bed temperature only
-     * from Bambu Lab printers, so for the U1 the bridge does it: while the printer prints and its
-     * bed target is at least {@code heaterThreshold}, the heater is switched on with
-     * {@code targetTemperature}; otherwise it is switched off again.
+     * Evaluation of the Panda Breath's auto mode. The bridge only reads: it never switches the
+     * device. The device does not report whether its heater is running, so while it is switched on
+     * in auto mode, the bridge counts it as heating when the printer prints and the printer's bed
+     * target is at least {@code heaterThreshold} (the device's "Heater Activation Threshold").
      *
-     * @param enabled           false leaves the Panda Breath alone (read only)
-     * @param heaterThreshold   bed target in °C from which the heater runs
-     * @param targetTemperature chamber target in °C, null to keep the target set on the device
+     * @param enabled           false: auto mode never counts as heating
+     * @param heaterThreshold   bed target in °C from which the heater runs, null = the device's own setting
+     * @param targetTemperature chamber target in °C reported while heating, null = the device's own setting
      */
-    public record AutoMode(boolean enabled, int heaterThreshold, Integer targetTemperature) {
+    public record AutoMode(boolean enabled, Integer heaterThreshold, Integer targetTemperature) {
 
-        static final AutoMode DISABLED = new AutoMode(false, 0, null);
+        static final AutoMode DEFAULT = new AutoMode(true, null, null);
 
         static AutoMode fromMap(Object section) {
             if (!(section instanceof Map<?, ?> m)) {
-                return DISABLED;
+                return DEFAULT;
             }
-            boolean enabled = bool(m.get("enabled"), false);
-            int threshold = (int) num(m.get("heaterThreshold"), 85);
-            if (threshold < 0 || threshold > 150) {
-                throw new IllegalArgumentException("'autoMode.heaterThreshold' must be 0 to 150");
+            boolean enabled = bool(m.get("enabled"), true);
+            Long threshold = m.get("heaterThreshold") == null || String.valueOf(m.get("heaterThreshold")).isBlank()
+                    ? null : num(m.get("heaterThreshold"), 0);
+            if (threshold != null && (threshold < 0 || threshold > 150)) {
+                throw new IllegalArgumentException("'autoMode.heaterThreshold' must be 0 to 150, or empty for the device's setting");
             }
             Long target = m.get("targetTemperature") == null || String.valueOf(m.get("targetTemperature")).isBlank()
                     ? null : num(m.get("targetTemperature"), 0);
             if (target != null && (target < 1 || target > MAX_TARGET)) {
                 throw new IllegalArgumentException("'autoMode.targetTemperature' must be 1 to " + MAX_TARGET
-                        + ", or empty to keep the device's target");
+                        + ", or empty for the device's setting");
             }
-            return new AutoMode(enabled, threshold, target == null ? null : target.intValue());
+            return new AutoMode(enabled, threshold == null ? null : threshold.intValue(),
+                    target == null ? null : target.intValue());
         }
     }
 

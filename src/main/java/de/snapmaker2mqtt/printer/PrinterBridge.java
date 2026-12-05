@@ -57,6 +57,8 @@ public class PrinterBridge implements SnapmakerListener {
     private volatile PrinterStatus pending;
     private volatile PrinterStatus lastPublished;
     private volatile String lastEvent;
+    /** Fields of the chamber heater assigned to this printer, merged into the state; null if none. */
+    private volatile JSONObject chamberHeaterFields;
 
     public PrinterBridge(PrinterSettings settings, Configuration config, MqttManager mqtt) {
         this.settings = settings;
@@ -136,8 +138,34 @@ public class PrinterBridge implements SnapmakerListener {
             return;
         }
         pending = null;
-        mqtt.publishState(topic + "/state", StateMapper.state(status));
+        mqtt.publishState(topic + "/state", state(status));
         lastPublished = status;
+    }
+
+    private JSONObject state(PrinterStatus status) {
+        JSONObject state = StateMapper.state(status);
+        JSONObject chamber = chamberHeaterFields;
+        if (chamber != null) {
+            for (String key : chamber.keySet()) {
+                state.put(key, chamber.get(key));
+            }
+        }
+        return state;
+    }
+
+    /**
+     * Sets the fields a chamber heater adds to this printer's state ({@code chamberHeaterOn},
+     * {@code chamberHeaterTemperature}, ...), or removes them with null. The state is published
+     * again with the next interval.
+     */
+    public void setChamberHeaterFields(JSONObject fields) {
+        chamberHeaterFields = fields;
+        submit(() -> {
+            PrinterStatus status = printer.getStatus();
+            if (status.online()) {
+                pending = status;
+            }
+        });
     }
 
     /** Re-publishes everything retained, e.g. after the broker connection came back. */
@@ -147,7 +175,7 @@ public class PrinterBridge implements SnapmakerListener {
             mqtt.publishRetained(topic + "/availability", available ? "online" : "offline");
         }
         if (Boolean.TRUE.equals(available)) {
-            mqtt.publishState(topic + "/state", StateMapper.state(printer.getStatus()));
+            mqtt.publishState(topic + "/state", state(printer.getStatus()));
         }
         String event = lastEvent;
         if (event != null) {

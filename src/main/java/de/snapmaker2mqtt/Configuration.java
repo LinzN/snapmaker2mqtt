@@ -99,8 +99,13 @@ public class Configuration {
         if (!(fc.get("chamberHeaters") instanceof Map<?, ?>)) {
             Map<String, Object> example = new LinkedHashMap<>();
             example.put("enabled", false);
-            example.put("printer", EXAMPLE_NAME);
+            example.put("printer", "");
             example.put("device", "");
+            Map<String, Object> auto = new LinkedHashMap<>();
+            auto.put("enabled", false);
+            auto.put("heaterThreshold", 85);
+            auto.put("targetTemperature", 60);
+            example.put("autoMode", auto);
             Map<String, Object> heaters = new LinkedHashMap<>();
             heaters.put("panda-breath", example);
             fc.set("chamberHeaters", heaters);
@@ -228,7 +233,7 @@ public class Configuration {
                 if (printers.stream().anyMatch(p -> p.name().equals(name))) {
                     throw new IllegalArgumentException("a printer has the same name, the MQTT topics would collide");
                 }
-                if (printers.stream().noneMatch(p -> p.name().equals(settings.printer()))) {
+                if (settings.printer() != null && printers.stream().noneMatch(p -> p.name().equals(settings.printer()))) {
                     throw new IllegalArgumentException("printer '" + settings.printer()
                             + "' is not an enabled printer in config.yml");
                 }

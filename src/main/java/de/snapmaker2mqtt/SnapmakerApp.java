@@ -60,8 +60,12 @@ public class SnapmakerApp {
         for (PrinterSettings settings : configuration.printers) {
             printers.put(settings.name(), new PrinterBridge(settings, configuration, mqttManager));
         }
+        Map<String, String> printerHosts = new LinkedHashMap<>();
+        for (PrinterSettings settings : configuration.printers) {
+            printerHosts.put(settings.name(), settings.host());
+        }
         for (ChamberHeaterSettings settings : configuration.chamberHeaters) {
-            chamberHeaters.add(new ChamberHeaterBridge(settings, printers.get(settings.printer()).getPrinter(), mqttManager));
+            chamberHeaters.add(new ChamberHeaterBridge(settings, printers, printerHosts, mqttManager));
         }
         mqttManager.setCommandListener(this::onCommand);
         mqttManager.setOnConnected(() -> {

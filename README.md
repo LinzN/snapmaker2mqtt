@@ -108,7 +108,7 @@ chamberHeaters:
   panda-01:                   # heater name, used in the topics
     enabled: true
     printer: u1               # the printer the Panda Breath is installed in
-    klipperName: panda_breath # heater name in that printer's Klipper
+    device: 'ACEBE6913ABC'    # Panda Breath device id from panda_breath/<device id>/state
 ```
 
 | Parameter                | Description                                                                 |
@@ -288,78 +288,98 @@ Anyone who can publish to these topics can control the printer, so secure your b
 ## Chamber heater (Panda Breath)
 
 A [BIQU Panda Breath](https://biqu.equipment/products/biqu-panda-breath-smart-air-filtration-and-heating-system-with-precise-temperature-regulation)
-gets its own MQTT device that shows whether it is currently working for its printer. It is **read only**: the
-printer controls the heater (the slicer's `M141`/`M191`), the bridge only reports it.
+can be assigned to a printer. It then gets its own MQTT device that shows whether it is currently working for that
+printer. It is **read only**: the bridge never sends anything to the Panda Breath. Nothing has to be flashed, neither
+on the printer nor on the Panda Breath.
 
-The heater is read from the Klipper of the printer it belongs to, so the bridge needs no connection to the device
-itself. This requires the [U1 Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware)
-with the Panda Breath (or DragonBreath) enabled in its Firmware Config. It then appears in Klipper as
-`[heater_generic panda_breath]`, plus the `[panda_breath]` module with the device details.
+### Bind the Panda Breath to your broker
 
-Assign each Panda Breath to its printer under `chamberHeaters` in `config.yml`, one entry per device:
+Panda Breath firmware **1.0.4 or later** can publish to an MQTT broker of your own. Open its web interface, go to the
+**HA** page ("Bind a Broker") and enter the same broker as in `config.yml` (IP, port, user, password). The device then
+publishes:
+
+```
+panda_breath/<device id>/availability   online / offline
+panda_breath/<device id>/state          {"chamber_temp":21,"work_on":"ON","mode":"auto mode", ...}
+```
+
+The device id is the part between `panda_breath/` and `/state`, e.g. `ACEBE6913ABC`. An MQTT client such as
+MQTT Explorer shows it.
+
+### Assign it to a printer
+
+One entry per Panda Breath under `chamberHeaters` in `config.yml`:
 
 ```yaml
 chamberHeaters:
   panda-01:
     enabled: true
     printer: mirranet-u1-01
+    device: 'ACEBE6913ABC'
   panda-02:
     enabled: true
     printer: mirranet-u1-02
+    device: 'ACEBE6913DEF'
 ```
 
-| Parameter     | Default        | Description                                                        |
-|---------------|----------------|--------------------------------------------------------------------|
-| `printer`     | –              | name of the printer under `printers` the heater is installed in    |
-| `klipperName` | `panda_breath` | heater name in that printer's Klipper (`[heater_generic <name>]`)  |
+| Parameter | Description                                                                                     |
+|-----------|-------------------------------------------------------------------------------------------------|
+| `printer` | name of the printer under `printers` the Panda Breath belongs to                                |
+| `device`  | device id from `panda_breath/<device id>/state`; write it in quotes, YAML would turn an id of digits only into a number |
 
-The heater name must not be the name of a printer.
+The heater name must not be the name of a printer, and every device can only be used once. If nothing arrives from
+the device within 30 seconds after the start, the log says so.
 
-| Topic                            | Retained | Content                                                         |
-|----------------------------------|----------|-----------------------------------------------------------------|
-| `<base>/<heater>/availability`   | yes      | `online` when the printer is online and reaches the Panda Breath |
-| `<base>/<heater>/state`          | yes      | state as JSON                                                   |
-| `<base>/<heater>/event`          | no       | `activated` / `deactivated`                                     |
-| `<base>/<heater>/event/<type>`   | no       | the same, one topic per event type                              |
-| `<base>/<heater>/event/last`     | yes      | the most recent event                                           |
+### Topics
+
+| Topic                            | Retained | Content                                                          |
+|----------------------------------|----------|------------------------------------------------------------------|
+| `<base>/<heater>/availability`   | yes      | `online` / `offline` of the Panda Breath                         |
+| `<base>/<heater>/state`          | yes      | state as JSON                                                    |
+| `<base>/<heater>/event`          | no       | `activated` / `deactivated`                                      |
+| `<base>/<heater>/event/<type>`   | no       | the same, one topic per event type                               |
+| `<base>/<heater>/event/last`     | yes      | the most recent event                                            |
+
+The Panda Breath counts as **active for its printer** while it is switched on for chamber heating (`work_on` on, not
+drying filament) and its printer prints or is paused. `activated` is published when that begins, `deactivated` when
+it ends, e.g. at the end of the print or when filament drying starts.
 
 ```json
 {
   "available": true,
-  "lastUpdate": "2026-12-05T21:23:35Z",
+  "lastUpdate": "2026-12-05T21:36:53Z",
+  "device": "ACEBE6913ABC",
   "printer": "mirranet-u1-01",
   "printerState": "printing",
   "active": true,
   "activeFor": "mirranet-u1-01",
   "filename": "abs_box.gcode",
   "temperature": 30,
-  "targetTemperature": 45,
-  "power": 100,
-  "deviceConnected": true,
-  "heating": true,
-  "mode": "always_on",
-  "deviceTarget": 45,
-  "heaterTemperature": 90,
-  "autoEnabled": false,
-  "autoTarget": 0,
+  "switchedOn": true,
+  "mode": "auto",
+  "targetTemperature": 60,
+  "filterTemperature": 85,
+  "heaterTriggerTemperature": 85,
   "dryingActive": false,
-  "dryingRemaining": 0
+  "dryingTemperature": 60,
+  "dryingHours": 12,
+  "dryingRemaining": 720,
+  "boundPrinterName": "lava",
+  "boundPrinterIp": "10.50.0.101"
 }
 ```
 
-| Key                 | Description                                                                          |
-|---------------------|--------------------------------------------------------------------------------------|
-| `active`            | the heater works for its printer: a Klipper target is set, the device holds the temperature in auto mode, or it heats outside of filament drying |
-| `activeFor`         | the printer's name while `active`, otherwise empty                                   |
-| `temperature`       | chamber temperature in °C                                                            |
-| `targetTemperature` | target set in Klipper (`M141`/`M191`), `0` = off                                     |
-| `power`             | heater output in percent                                                             |
-| `mode`              | device mode: `auto`, `always_on` or `filament_drying`                                |
-| `autoEnabled` / `autoTarget` | the device holds the temperature on its own after `M191` reached it    |
-| `dryingActive` / `dryingRemaining` | filament drying and its remaining minutes                       |
-
-The device values (`deviceConnected` to `dryingRemaining`) come from the `[panda_breath]` Klipper module and are
-missing with a heater that has no such module. `printerState` is the state of the coupled printer.
+| Key                        | Description                                                                   |
+|----------------------------|-------------------------------------------------------------------------------|
+| `active` / `activeFor`     | working for its printer right now / the printer's name while active          |
+| `printerState`             | state of the assigned printer                                                 |
+| `temperature`              | chamber temperature in °C                                                     |
+| `switchedOn`               | the device is switched on (`work_on`); in auto mode this means auto mode is armed |
+| `mode`                     | `auto`, `always_on` or `filament_drying`                                      |
+| `targetTemperature`        | target chamber temperature in °C                                              |
+| `filterTemperature` / `heaterTriggerTemperature` | auto mode: temperatures from which filter and heater run  |
+| `dryingActive` / `dryingTemperature` / `dryingHours` / `dryingRemaining` | filament drying, remaining in minutes |
+| `boundPrinterName` / `boundPrinterIp` | printer the Panda Breath itself is set up for                      |
 
 ---
 
@@ -413,7 +433,7 @@ snapmaker2mqtt/
 │   │   ├── SnapmakerApp.java          # entry point, wires MQTT and printers, discovery commands
 │   │   ├── Configuration.java         # config.yml
 │   │   ├── mqtt/MqttManager.java      # broker connection, topics, last will, command routing
-│   │   ├── chamber/                   # Panda Breath per printer: settings and MQTT bridge (read only)
+│   │   ├── chamber/                   # Panda Breath per printer: settings, state parser, bridge (read only)
 │   │   └── printer/
 │   │       ├── PrinterSettings.java   # one printer entry from config.yml
 │   │       ├── PrinterBridge.java     # one printer: status/events -> topics, commands -> API
@@ -422,7 +442,6 @@ snapmaker2mqtt/
 │   └── de/mirranet/snapmaker/         # Snapmaker U1 API, no MQTT
 │       ├── SnapmakerPrinter.java      # connection, status, events, commands
 │       ├── PrinterStatus.java         # interpreted snapshot incl. toolheads and filament
-│       ├── ChamberHeaterStatus.java   # chamber heater (heater_generic, e.g. Panda Breath)
 │       ├── EventDetector.java         # events from status changes
 │       ├── moonraker/                 # Moonraker WebSocket JSON-RPC client
 │       └── discovery/                 # finds printers on the LAN

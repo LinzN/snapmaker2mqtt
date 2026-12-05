@@ -74,6 +74,8 @@ public class SnapmakerApp {
         if (printers.isEmpty()) {
             LOG.warning("No enabled printers in config.yml - add one under 'printers' (see README) and restart");
         }
+        // subscribe to the Panda Breath topics before connecting, so their retained state arrives at once
+        chamberHeaters.forEach(ChamberHeaterBridge::subscribe);
         mqttManager.connect();
         printers.values().forEach(PrinterBridge::start);
         chamberHeaters.forEach(ChamberHeaterBridge::start);

@@ -100,7 +100,7 @@ public class Configuration {
             Map<String, Object> example = new LinkedHashMap<>();
             example.put("enabled", false);
             example.put("printer", EXAMPLE_NAME);
-            example.put("klipperName", "panda_breath");
+            example.put("device", "");
             Map<String, Object> heaters = new LinkedHashMap<>();
             heaters.put("panda-breath", example);
             fc.set("chamberHeaters", heaters);
@@ -215,11 +215,15 @@ public class Configuration {
                 LOG.warning("config.yml: chamber heater '" + name + "' is not a section, skipped");
                 continue;
             }
+            Object enabled = values.get("enabled");
+            if (enabled != null && !Boolean.parseBoolean(String.valueOf(enabled).trim())) {
+                LOG.info("Chamber heater '" + name + "' is disabled in config.yml");
+                continue;
+            }
             try {
                 ChamberHeaterSettings settings = ChamberHeaterSettings.fromMap(name, values);
-                if (!settings.enabled()) {
-                    LOG.info("Chamber heater '" + name + "' is disabled in config.yml");
-                    continue;
+                if (result.stream().anyMatch(h -> h.topicBase().equals(settings.topicBase()))) {
+                    throw new IllegalArgumentException("device '" + settings.device() + "' is already used by another entry");
                 }
                 if (printers.stream().anyMatch(p -> p.name().equals(name))) {
                     throw new IllegalArgumentException("a printer has the same name, the MQTT topics would collide");

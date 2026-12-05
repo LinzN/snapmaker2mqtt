@@ -19,10 +19,13 @@ import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.MqttException;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
+import org.eclipse.paho.client.mqttv3.MqttTopic;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.logging.Level;
@@ -66,12 +69,22 @@ public class MqttManager implements MqttCallbackExtended {
     });
 
     private volatile CommandListener commandListener;
+    private final Map<String, TopicListener> foreignSubscriptions = new ConcurrentHashMap<>();
     private volatile Runnable onConnected = () -> { };
 
     /** Receives commands: printer name, sub topic ({@code set}, {@code set/bedTarget}, {@code command}, ...) and payload. */
     @FunctionalInterface
     public interface CommandListener {
         void onCommand(String printer, String subTopic, String payload);
+    }
+
+    /**
+     * Receives messages on a topic of another device (e.g. a Panda Breath publishing to the same
+     * broker). Called on the MQTT client's thread: hand the work over and return quickly.
+     */
+    @FunctionalInterface
+    public interface TopicListener {
+        void onMessage(String topic, String payload, boolean retained);
     }
 
     public MqttManager(Configuration config) {
@@ -103,6 +116,25 @@ public class MqttManager implements MqttCallbackExtended {
 
     public void setCommandListener(CommandListener listener) {
         this.commandListener = listener;
+    }
+
+    /**
+     * Subscribes to a topic filter outside of the bridge's own topics. The subscription is restored
+     * after every reconnect. Retained messages are delivered too.
+     */
+    public void subscribeForeign(String topicFilter, TopicListener listener) {
+        foreignSubscriptions.put(topicFilter, listener);
+        if (client.isConnected()) {
+            callbackWorker.execute(() -> subscribeQuietly(topicFilter));
+        }
+    }
+
+    private void subscribeQuietly(String topicFilter) {
+        try {
+            client.subscribe(topicFilter, 1);
+        } catch (MqttException e) {
+            LOG.log(Level.WARNING, "Subscribing to " + topicFilter + " failed", e);
+        }
     }
 
     /** Called after every (re)connect, once the subscriptions are in place. */
@@ -193,6 +225,7 @@ public class MqttManager implements MqttCallbackExtended {
             } catch (MqttException e) {
                 LOG.log(Level.SEVERE, "Subscribing to command topics failed", e);
             }
+            foreignSubscriptions.keySet().forEach(this::subscribeQuietly);
             publish(bridgeStatusTopic, "online", true);
             onConnected.run();
         });
@@ -205,6 +238,18 @@ public class MqttManager implements MqttCallbackExtended {
 
     @Override
     public void messageArrived(String topic, MqttMessage message) {
+        if (!foreignSubscriptions.isEmpty()) {
+            String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
+            for (Map.Entry<String, TopicListener> e : foreignSubscriptions.entrySet()) {
+                if (MqttTopic.isMatched(e.getKey(), topic)) {
+                    try {
+                        e.getValue().onMessage(topic, payload, message.isRetained());
+                    } catch (RuntimeException ex) {
+                        LOG.log(Level.WARNING, "Handler for " + topic + " failed", ex);
+                    }
+                }
+            }
+        }
         String prefix = config.baseTopic + "/";
         if (!topic.startsWith(prefix)) {
             return;

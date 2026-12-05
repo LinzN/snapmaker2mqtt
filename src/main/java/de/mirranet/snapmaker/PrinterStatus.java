@@ -46,6 +46,7 @@ import java.util.TreeMap;
  * @param activeToolhead   index of the active toolhead, or -1
  * @param sensors          additional temperature sensors (e.g. the chamber) by name
  * @param fans             fan speeds 0..1 by name; the part cooling fan is {@code part}
+ * @param chamberHeaters   heaters configured as {@code heater_generic} (e.g. Panda Breath) by Klipper name
  * @param machineState     U1 main state (idle, printing, auto_load, ...)
  * @param machineAction    U1 action (homing, auto_clean_nozzle, ...)
  * @param timestamp        creation time of this snapshot
@@ -70,6 +71,7 @@ public record PrinterStatus(String printerId,
                             int activeToolhead,
                             Map<String, Double> sensors,
                             Map<String, Double> fans,
+                            Map<String, ChamberHeaterStatus> chamberHeaters,
                             String machineState,
                             String machineAction,
                             Instant timestamp) {
@@ -84,7 +86,7 @@ public record PrinterStatus(String printerId,
     public static PrinterStatus offline(String printerId, String klippyState, String message, PrinterStatus last) {
         return new PrinterStatus(printerId, false, klippyState, PrintState.OFFLINE, message,
                 null, null, null, null, null, null, null, null, null, null, null,
-                last == null ? List.of() : last.toolheads(), -1, Map.of(), Map.of(),
+                last == null ? List.of() : last.toolheads(), -1, Map.of(), Map.of(), Map.of(),
                 null, null, Instant.now());
     }
 
@@ -177,6 +179,7 @@ public record PrinterStatus(String printerId,
                 dbl(bed, "temperature"), dbl(bed, "target"),
                 Collections.unmodifiableList(toolheads), activeIndex,
                 Collections.unmodifiableMap(sensors), Collections.unmodifiableMap(fans),
+                Collections.unmodifiableMap(chamberHeaters(raw)),
                 U1Codes.mainState(mainState), U1Codes.actionCode(actionCode),
                 Instant.now());
     }
@@ -207,6 +210,30 @@ public record PrinterStatus(String printerId,
         }
         // metadata not known (yet): absolute position in the file
         return dbl(sdcard, "progress");
+    }
+
+    private static Map<String, ChamberHeaterStatus> chamberHeaters(JSONObject raw) {
+        Map<String, ChamberHeaterStatus> result = new TreeMap<>();
+        for (String key : raw.keySet()) {
+            if (!key.startsWith("heater_generic ")) {
+                continue;
+            }
+            String name = key.substring("heater_generic ".length());
+            JSONObject heater = obj(raw, key);
+            JSONObject device = obj(raw, name);
+            Double drySeconds = dbl(device, "remaining_seconds");
+            Double dryMinutes = dbl(device, "drying_remaining_min");
+            result.put(name, new ChamberHeaterStatus(name,
+                    dbl(heater, "temperature"), dbl(heater, "target"), dbl(heater, "power"),
+                    bool(device.opt("connected")), bool(device.opt("work_on")),
+                    ChamberHeaterStatus.workMode(integer(dbl(device, "work_mode"))),
+                    dbl(device, "device_target"), dbl(device, "heater_temp"),
+                    bool(device.opt("auto_enabled")), dbl(device, "auto_target"),
+                    bool(device.opt("filament_drying_active")),
+                    dryMinutes != null ? integer(dryMinutes)
+                            : drySeconds != null ? (int) Math.ceil(drySeconds / 60) : null));
+        }
+        return result;
     }
 
     /**

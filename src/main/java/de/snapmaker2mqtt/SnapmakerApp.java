@@ -14,6 +14,8 @@ package de.snapmaker2mqtt;
 
 import de.mirranet.snapmaker.discovery.DiscoveredPrinter;
 import de.mirranet.snapmaker.discovery.SnapmakerDiscovery;
+import de.snapmaker2mqtt.chamber.ChamberHeaterBridge;
+import de.snapmaker2mqtt.chamber.ChamberHeaterSettings;
 import de.snapmaker2mqtt.mqtt.MqttManager;
 import de.snapmaker2mqtt.printer.PrinterBridge;
 import de.snapmaker2mqtt.printer.PrinterSettings;
@@ -50,6 +52,7 @@ public class SnapmakerApp {
     private final Configuration configuration;
     private final MqttManager mqttManager;
     private final Map<String, PrinterBridge> printers = new LinkedHashMap<>();
+    private final List<ChamberHeaterBridge> chamberHeaters = new ArrayList<>();
 
     public SnapmakerApp(File configFile) {
         this.configuration = new Configuration(configFile);
@@ -57,8 +60,14 @@ public class SnapmakerApp {
         for (PrinterSettings settings : configuration.printers) {
             printers.put(settings.name(), new PrinterBridge(settings, configuration, mqttManager));
         }
+        for (ChamberHeaterSettings settings : configuration.chamberHeaters) {
+            chamberHeaters.add(new ChamberHeaterBridge(settings, printers.get(settings.printer()).getPrinter(), mqttManager));
+        }
         mqttManager.setCommandListener(this::onCommand);
-        mqttManager.setOnConnected(() -> printers.values().forEach(PrinterBridge::republish));
+        mqttManager.setOnConnected(() -> {
+            printers.values().forEach(PrinterBridge::republish);
+            chamberHeaters.forEach(ChamberHeaterBridge::republish);
+        });
     }
 
     public void start() {
@@ -67,13 +76,16 @@ public class SnapmakerApp {
         }
         mqttManager.connect();
         printers.values().forEach(PrinterBridge::start);
-        LOG.info("snapmaker2mqtt running with " + printers.size() + " printer(s), base topic '"
+        chamberHeaters.forEach(ChamberHeaterBridge::start);
+        LOG.info("snapmaker2mqtt running with " + printers.size() + " printer(s) and " + chamberHeaters.size()
+                + " chamber heater(s), base topic '"
                 + configuration.baseTopic + "'");
     }
 
     public void stop() {
         // java.util.logging resets itself in its own shutdown hook, so this goes to stdout directly
         System.out.println("snapmaker2mqtt shutting down");
+        chamberHeaters.forEach(ChamberHeaterBridge::stop);
         printers.values().forEach(PrinterBridge::stop);
         mqttManager.disconnect();
     }

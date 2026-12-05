@@ -15,6 +15,7 @@ package de.snapmaker2mqtt;
 import de.linzn.simplyConfiguration.FileConfiguration;
 import de.linzn.simplyConfiguration.provider.YamlConfiguration;
 import de.mirranet.snapmaker.discovery.DiscoveredPrinter;
+import de.snapmaker2mqtt.chamber.ChamberHeaterSettings;
 import de.snapmaker2mqtt.printer.PrinterSettings;
 
 import java.io.File;
@@ -47,6 +48,7 @@ public class Configuration {
     public final boolean machineActionEvents;
     public final boolean allowGcode;
     public final List<PrinterSettings> printers;
+    public final List<ChamberHeaterSettings> chamberHeaters;
 
     /** Name and host of the example printer written on the first start. */
     private static final String EXAMPLE_NAME = "u1";
@@ -67,6 +69,7 @@ public class Configuration {
         this.machineActionEvents = fileConfiguration.getBoolean("events.machineAction");
         this.allowGcode = fileConfiguration.getBoolean("commands.allowGcode");
         this.printers = parsePrinters(fileConfiguration.get("printers"));
+        this.chamberHeaters = parseChamberHeaters(fileConfiguration.get("chamberHeaters"), printers);
     }
 
     public FileConfiguration getFileConfiguration() {
@@ -92,6 +95,15 @@ public class Configuration {
             Map<String, Object> printers = new LinkedHashMap<>();
             printers.put(EXAMPLE_NAME, printerEntry(false, EXAMPLE_HOST, 7125));
             fc.set("printers", printers);
+        }
+        if (!(fc.get("chamberHeaters") instanceof Map<?, ?>)) {
+            Map<String, Object> example = new LinkedHashMap<>();
+            example.put("enabled", false);
+            example.put("printer", EXAMPLE_NAME);
+            example.put("klipperName", "panda_breath");
+            Map<String, Object> heaters = new LinkedHashMap<>();
+            heaters.put("panda-breath", example);
+            fc.set("chamberHeaters", heaters);
         }
         fc.save();
         return fc;
@@ -187,6 +199,38 @@ public class Configuration {
                 }
             } catch (IllegalArgumentException ex) {
                 LOG.warning("config.yml: printer '" + name + "' skipped: " + ex.getMessage());
+            }
+        }
+        return result;
+    }
+
+    private static List<ChamberHeaterSettings> parseChamberHeaters(Object section, List<PrinterSettings> printers) {
+        List<ChamberHeaterSettings> result = new ArrayList<>();
+        if (!(section instanceof Map<?, ?> map)) {
+            return result;
+        }
+        for (Map.Entry<?, ?> e : map.entrySet()) {
+            String name = String.valueOf(e.getKey());
+            if (!(e.getValue() instanceof Map<?, ?> values)) {
+                LOG.warning("config.yml: chamber heater '" + name + "' is not a section, skipped");
+                continue;
+            }
+            try {
+                ChamberHeaterSettings settings = ChamberHeaterSettings.fromMap(name, values);
+                if (!settings.enabled()) {
+                    LOG.info("Chamber heater '" + name + "' is disabled in config.yml");
+                    continue;
+                }
+                if (printers.stream().anyMatch(p -> p.name().equals(name))) {
+                    throw new IllegalArgumentException("a printer has the same name, the MQTT topics would collide");
+                }
+                if (printers.stream().noneMatch(p -> p.name().equals(settings.printer()))) {
+                    throw new IllegalArgumentException("printer '" + settings.printer()
+                            + "' is not an enabled printer in config.yml");
+                }
+                result.add(settings);
+            } catch (IllegalArgumentException ex) {
+                LOG.warning("config.yml: chamber heater '" + name + "' skipped: " + ex.getMessage());
             }
         }
         return result;

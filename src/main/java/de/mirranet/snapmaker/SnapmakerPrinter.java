@@ -304,10 +304,18 @@ public class SnapmakerPrinter implements MoonrakerListener, AutoCloseable {
             JSONArray available = result instanceof JSONObject o ? o.optJSONArray("objects") : null;
             JSONObject objects = new JSONObject();
             if (available != null) {
-                for (int i = 0; i < available.length(); i++) {
-                    String object = available.optString(i);
+                List<Object> all = available.toList();
+                for (Object o : all) {
+                    String object = String.valueOf(o);
                     if (FIXED_OBJECTS.contains(object) || OBJECT_PREFIXES.stream().anyMatch(object::startsWith)) {
                         objects.put(object, JSONObject.NULL);
+                    }
+                    // device module of a chamber heater, e.g. [panda_breath] next to [heater_generic panda_breath]
+                    if (object.startsWith("heater_generic ")) {
+                        String module = object.substring("heater_generic ".length());
+                        if (all.contains(module)) {
+                            objects.put(module, JSONObject.NULL);
+                        }
                     }
                 }
             }
